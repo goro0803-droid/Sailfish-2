@@ -1304,6 +1304,7 @@ fn set_global(net: Network) {
 /// net_nh なら実験NH（土台を駒の損得だけにして、手作りの評価を使わない）のネットを埋め込む。
 /// 11/24 から nets/nh.nn は実験 T1 の KPT（同じ型を tanuki 2024 の教師データ＋水匠10 で学び直したもの。baseline/tanuki_20261123/PLAN.md）。
 /// 11/28 から nets/nh.nn は実験 T2 の KP3（同じ型を、tanuki 2024 を約3.3倍に増やしたデータで学び直したもの。baseline/tanuki2_20261125/PLAN.md）。
+/// 12/1 から nets/nh.nn は実験 LM の LD（KP3 と同じデータ・設定で、正解の λ を 1.0 から 0.5 へ下げながら学び直したもの。baseline/lm_20261130/PLAN.md）。
 /// net_l64h・net_l64m は段階6の実験（第2層を 64 に。土台はそれぞれ手作りの評価・駒の損得だけ）のネットを埋め込む。
 #[cfg(not(any(feature = "net_b4", feature = "net_b5", feature = "net_nh", feature = "net_l64h", feature = "net_l64m", feature = "net_ls4")))]
 static DEFAULT_NET: &[u8] = include_bytes!("../nets/default.nn");
