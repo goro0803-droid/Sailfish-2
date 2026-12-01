@@ -300,6 +300,24 @@ impl Position {
         Self::attacked_by_sets(&self.bb[by], self.occ, sq, by)
     }
 
+    /// 実験 速さ8 X2：手番 by の駒種 pt の駒が升 s にあり、駒のある升が occ のとき、その駒が升 ksq に利くか（`attacked_by_sets` と同じ利き）
+    #[inline(always)]
+    fn piece_hits(by: usize, pt: u8, s: usize, occ: u128, ksq: usize) -> bool {
+        use crate::bb::{first_on_ray, BB};
+        let rs = &BB.rev_step[by];
+        let on_ray = |dirs: &[usize]| dirs.iter().any(|&g| (BB.ray[g][ksq] >> s) & 1 != 0 && first_on_ray(occ, g, ksq) == Some(s));
+        match pt {
+            PAWN | KNIGHT | SILVER | GOLD | KING => (rs[pt as usize][ksq] >> s) & 1 != 0,
+            PRO_PAWN | PRO_LANCE | PRO_KNIGHT | PRO_SILVER => (rs[GOLD as usize][ksq] >> s) & 1 != 0,
+            LANCE => on_ray(&[if by == BLACK { 7 } else { 0 }]),
+            ROOK => (BB.rook_reach[ksq] >> s) & 1 != 0 && on_ray(&[0, 3, 4, 7]),
+            BISHOP => (BB.bishop_reach[ksq] >> s) & 1 != 0 && on_ray(&[1, 2, 5, 6]),
+            DRAGON => (rs[DRAGON as usize][ksq] >> s) & 1 != 0 || ((BB.rook_reach[ksq] >> s) & 1 != 0 && on_ray(&[0, 3, 4, 7])),
+            HORSE => (rs[HORSE as usize][ksq] >> s) & 1 != 0 || ((BB.bishop_reach[ksq] >> s) & 1 != 0 && on_ray(&[1, 2, 5, 6])),
+            _ => false,
+        }
+    }
+
     /// 手番 by の駒の印が b、駒のある升が occ のとき、升 sq に利いているか
     #[inline(always)]
     fn attacked_by_sets(b: &[u128; 15], occ: u128, sq: usize, by: usize) -> bool {
@@ -416,6 +434,26 @@ impl Position {
     pub fn gives_check(&mut self, m: Move) -> bool {
         let king = self.king[self.side ^ 1];
         if king == NO_SQ { return false; }
+        // 実験 速さ8 X2（cargo の機能 v_chkfast）：自分の手番では相手玉に王手はかかっていないので、王手になるのは
+        // 動いた駒の利きか、動く元が開いた線だけ。駒打ちと、動く元が相手玉の縦横・斜めの線の上にない手は、動いた駒の利きだけを調べる
+        if cfg!(feature = "v_chkfast") {
+            use crate::bb::BB;
+            let to = mv_to(m);
+            let fast = if mv_is_drop(m) {
+                Some((mv_drop_pt(m), self.occ | (1u128 << to)))
+            } else {
+                let from = mv_from(m);
+                if (BB.rook_reach[king] | BB.bishop_reach[king]) >> from & 1 == 0 {
+                    let pt = type_of(self.board[from]);
+                    Some((if mv_is_promo(m) { pt + PROMOTE } else { pt }, (self.occ & !(1u128 << from)) | (1u128 << to)))
+                } else {
+                    None
+                }
+            };
+            if let Some((pt, occ)) = fast {
+                return Self::piece_hits(self.side, pt, to, occ, king);
+            }
+        }
         if cfg!(feature = "v_bbchk") {
             // 実験 速さ4 V21：盤を書き換えず、自分の駒の印の写しを、動いた駒の分だけ直して調べる（値は同じ）
             let us = self.side;

@@ -217,16 +217,59 @@ impl Searcher {
         }
     }
 
+    /// 実験 速さ8 X4（cargo の機能 v_pickvec）：scores[i..n] の最大の値と、それが最初に現れる位置（1つずつ比べるのと同じ答え）。
+    /// AVX2 で組み立てたとき（target-cpu=x86-64-v3）だけ使う
+    #[cfg(all(feature = "v_pickvec", target_arch = "x86_64", target_feature = "avx2"))]
+    unsafe fn ns_argmax_avx2(scores: &[i32], i: usize, n: usize) -> (usize, i32) {
+        use std::arch::x86_64::*;
+        let p = scores.as_ptr();
+        let mut max = scores[i];
+        let mut j = i + 1;
+        if n - j >= 8 {
+            let mut vm = _mm256_set1_epi32(max);
+            while j + 8 <= n {
+                vm = _mm256_max_epi32(vm, _mm256_loadu_si256(p.add(j) as *const __m256i));
+                j += 8;
+            }
+            let t = _mm_max_epi32(_mm256_castsi256_si128(vm), _mm256_extracti128_si256(vm, 1));
+            let t = _mm_max_epi32(t, _mm_shuffle_epi32(t, 0b01_00_11_10));
+            let t = _mm_max_epi32(t, _mm_shuffle_epi32(t, 0b10_11_00_01));
+            max = _mm_cvtsi128_si32(t);
+        }
+        for &s in &scores[j..n] {
+            if s > max { max = s; }
+        }
+        // 最大の値が最初に現れる位置
+        let vmax = _mm256_set1_epi32(max);
+        let mut k = i;
+        while k + 8 <= n {
+            let eq = _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(_mm256_loadu_si256(p.add(k) as *const __m256i), vmax))) as u32;
+            if eq != 0 {
+                return (k + eq.trailing_zeros() as usize, max);
+            }
+            k += 8;
+        }
+        while scores[k] != max { k += 1; }
+        (k, max)
+    }
+
     /// 残りの手から点数の最も高い手を選ぶ。駒取り・成りは、選ぶときに SEE を調べ、損なら後ろに回して選び直す
     #[inline]
     fn ns_pick(&self, pos: &Position, list: &mut MoveList, scores: &mut [i32], i: usize) -> (Move, u8) {
         loop {
             // 残りの中で最初に現れる最大の点数の手（1回なめるだけ）
-            let mut best = i;
-            let mut max = scores[i];
-            for (j, &s) in scores.iter().enumerate().take(list.len).skip(i + 1) {
-                if s > max { max = s; best = j; }
-            }
+            #[cfg(all(feature = "v_pickvec", target_arch = "x86_64", target_feature = "avx2"))]
+            // SAFETY: AVX2 で組み立てたときだけここに来る。i < list.len ≤ scores.len()
+            let (best, max) = unsafe { Self::ns_argmax_avx2(scores, i, list.len) };
+            #[cfg(not(all(feature = "v_pickvec", target_arch = "x86_64", target_feature = "avx2")))]
+            let (best, max) = {
+                let mut best = i;
+                let mut max = scores[i];
+                for (j, &s) in scores.iter().enumerate().take(list.len).skip(i + 1) {
+                    if s > max { max = s; best = j; }
+                }
+                (best, max)
+            };
             let kind = if max == SC_TT {
                 K_TT
             } else if max >= SC_GOOD_LO {
