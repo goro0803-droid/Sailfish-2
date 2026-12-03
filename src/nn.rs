@@ -53,13 +53,29 @@ const HAND_PER_OWNER: usize = 38;
 /// 出力 1.0 が何 cp にあたるか
 pub const OUT_SCALE: f32 = 400.0;
 
+/// 第1層（アキュムレータ）の活性化。CReLU：clamp(x, 0, 1)。
+/// 実験 SC（12/2、cargo の機能 screlu）：SCReLU＝clamp(x, 0, 1)²（baseline/sck4_20261202/PLAN.md）。12/3 既定にした
+#[inline(always)]
+pub fn act1(x: f32) -> f32 {
+    let c = x.clamp(0.0, 1.0);
+    if cfg!(feature = "screlu") { c * c } else { c }
+}
+
+/// 整数のネットの第1層の活性化：アキュムレータ v を 0〜s1 に切る。SCReLU なら ⌊c²/s1⌋（s1 = 2048 なら c*c >> 11 と同じ）
+#[inline(always)]
+fn act1_q(v: i16, s1: i32) -> i16 {
+    let c = v.clamp(0, s1 as i16);
+    if cfg!(feature = "screlu") { ((c as i32 * c as i32) / s1) as i16 } else { c }
+}
+
 const MAGIC: &[u8; 4] = b"SFNN";
 const VERSION: u32 = 3;
 /// ファイルの先頭（マジック 4 + バージョン・H・L2・特徴数・土台の種類 各 4）
 const HEADER_LEN: usize = 4 + 5 * 4;
-/// ファイルのバージョン。組が2つ以上なら、上位の16ビットに（組の数 − 1）を入れる（組が1つなら今までと同じ 3）
+/// ファイルのバージョン。組が2つ以上なら、上位の16ビットに（組の数 − 1）を入れる（組が1つなら今までと同じ 3）。
+/// 実験 SC：SCReLU のネットは 24ビット目に印を付ける（CReLU のエンジンと互いに読まないように）
 fn file_version() -> u32 {
-    VERSION | ((NB as u32 - 1) << 16)
+    VERSION | ((NB as u32 - 1) << 16) | (u32::from(cfg!(feature = "screlu")) << 24)
 }
 
 // 入力の特徴は2種類。どちらも N_FEATS・piece_feats・hand_feat・mirror_feature を同じ形で用意する。
@@ -576,8 +592,8 @@ fn push_piece_ops(ops: &mut [[(usize, bool); 12]; 2], n: &mut [usize; 2], plus: 
 fn forward_q_scalar(q: &QNet, acc: &Acc, stm: usize) -> f32 {
     let mut x = [0i16; 2 * H];
     for i in 0..H {
-        x[i] = acc.q[stm][i].clamp(0, q.s1 as i16);
-        x[H + i] = acc.q[stm ^ 1][i].clamp(0, q.s1 as i16);
+        x[i] = act1_q(acc.q[stm][i], q.s1);
+        x[H + i] = act1_q(acc.q[stm ^ 1][i], q.s1);
     }
     let mut out = q.b3;
     let o = bucket_of(acc.npc) * L2;
@@ -605,6 +621,8 @@ unsafe fn forward_q_avx2(q: &QNet, acc: &Acc, stm: usize) -> f32 {
         for i in (0..H).step_by(16) {
             let v = _mm256_loadu_si256(vals.as_ptr().add(i) as *const __m256i);
             let c = _mm256_min_epi16(_mm256_max_epi16(v, zero), top);
+            // 実験 SC：⌊c²/2048⌋。c ≤ 2048 なので 16c ≤ 32768 は符号なし16ビットに収まり、上位16ビットの積が ⌊32c²/65536⌋ になる（s1 = 2048 のときだけここに来る）
+            let c = if cfg!(feature = "screlu") { _mm256_mulhi_epu16(_mm256_slli_epi16(c, 4), _mm256_slli_epi16(c, 1)) } else { c };
             _mm256_storeu_si256(x.as_mut_ptr().add(persp * H + i) as *mut __m256i, c);
         }
     }
@@ -1117,7 +1135,8 @@ impl Network {
     pub fn forward_raw(&self, acc: &Acc, stm: usize) -> f32 {
         if let Some(q) = &self.q {
             #[cfg(target_arch = "x86_64")]
-            if std::is_x86_feature_detected!("avx2") {
+            // 実験 SC：AVX2 の2乗の計算は s1 = 2048 のときだけ正しいので、ほかの倍率ならスカラーで
+            if std::is_x86_feature_detected!("avx2") && (!cfg!(feature = "screlu") || q.s1 == 2048) {
                 // SAFETY: AVX2 の有無を実行時に確かめた。
                 return unsafe { forward_q_avx2(q, acc, stm) };
             }
@@ -1130,8 +1149,8 @@ impl Network {
         }
         let mut x = [0f32; 2 * H];
         for i in 0..H {
-            x[i] = acc.v[stm][i].clamp(0.0, 1.0);
-            x[H + i] = acc.v[stm ^ 1][i].clamp(0.0, 1.0);
+            x[i] = act1(acc.v[stm][i]);
+            x[H + i] = act1(acc.v[stm ^ 1][i]);
         }
         let mut out = self.b3;
         let o = bucket_of(acc.npc) * L2;
@@ -1158,6 +1177,8 @@ impl Network {
                 // The second operand wins on equality/NaN. This order keeps -0
                 // and matches f32::clamp instead of changing activation bits.
                 let clipped = _mm256_min_ps(one, _mm256_max_ps(zero, v));
+                // 実験 SC：2乗（スカラーの act1 の c * c と同じ値）
+                let clipped = if cfg!(feature = "screlu") { _mm256_mul_ps(clipped, clipped) } else { clipped };
                 _mm256_storeu_ps(x.as_mut_ptr().add(persp * H + i), clipped);
             }
         }
@@ -1305,6 +1326,7 @@ fn set_global(net: Network) {
 /// 11/24 から nets/nh.nn は実験 T1 の KPT（同じ型を tanuki 2024 の教師データ＋水匠10 で学び直したもの。baseline/tanuki_20261123/PLAN.md）。
 /// 11/28 から nets/nh.nn は実験 T2 の KP3（同じ型を、tanuki 2024 を約3.3倍に増やしたデータで学び直したもの。baseline/tanuki2_20261125/PLAN.md）。
 /// 12/1 から nets/nh.nn は実験 LM の LD（KP3 と同じデータ・設定で、正解の λ を 1.0 から 0.5 へ下げながら学び直したもの。baseline/lm_20261130/PLAN.md）。
+/// 12/3 から nets/nh.nn は実験 SC のネット（LD と同じデータ・設定で、第1層の活性化を SCReLU にして学び直したもの。機能 screlu が要る。baseline/sck4_20261202/PLAN.md）。
 /// net_l64h・net_l64m は段階6の実験（第2層を 64 に。土台はそれぞれ手作りの評価・駒の損得だけ）のネットを埋め込む。
 #[cfg(not(any(feature = "net_b4", feature = "net_b5", feature = "net_nh", feature = "net_l64h", feature = "net_l64m", feature = "net_ls4")))]
 static DEFAULT_NET: &[u8] = include_bytes!("../nets/default.nn");
@@ -1344,8 +1366,8 @@ mod tests {
                 for stm in 0..2 {
                     let mut x = [0f32; 2 * H];
                     for i in 0..H {
-                        x[i] = acc.v[stm][i].clamp(0.0, 1.0);
-                        x[H + i] = acc.v[stm ^ 1][i].clamp(0.0, 1.0);
+                        x[i] = act1(acc.v[stm][i]);
+                        x[H + i] = act1(acc.v[stm ^ 1][i]);
                     }
                     let mut reference = net.b3;
                     let o = bucket_of(acc.npc) * L2;
@@ -1382,8 +1404,8 @@ mod tests {
         for stm in 0..2 {
             let mut x = [0f32; 2 * H];
             for i in 0..H {
-                x[i] = acc.v[stm][i].clamp(0.0, 1.0);
-                x[H + i] = acc.v[stm ^ 1][i].clamp(0.0, 1.0);
+                x[i] = act1(acc.v[stm][i]);
+                x[H + i] = act1(acc.v[stm ^ 1][i]);
             }
             let mut expected = net.b3;
             let o = bucket_of(acc.npc) * L2;

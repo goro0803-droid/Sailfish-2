@@ -272,8 +272,8 @@ fn forward(net: &Network, d: &Data, i: usize, flip: bool) -> Fwd {
     }
     let mut x = [0f32; 2 * H];
     for k in 0..H {
-        x[k] = a[0][k].clamp(0.0, 1.0);
-        x[H + k] = a[1][k].clamp(0.0, 1.0);
+        x[k] = act1(a[0][k]);
+        x[H + k] = act1(a[1][k]);
     }
     let mut z2 = [0f32; L2];
     let mut h = [0f32; L2];
@@ -353,7 +353,9 @@ fn sample_grad_core(net: &Network, d: &Data, i: usize, k: f32, teacher_k: f32, l
     for p_ in 0..2 {
         for q in 0..H {
             let act = f.a[p_][q];
-            ga[p_][q] = if act > 0.0 && act < 1.0 { gx[p_ * H + q] } else { 0.0 };
+            // 実験 SC：SCReLU（clamp(a,0,1)²）の傾きは 2a（0 < a < 1 のとき）
+            let slope = if cfg!(feature = "screlu") { 2.0 * act } else { 1.0 };
+            ga[p_][q] = if act > 0.0 && act < 1.0 { gx[p_ * H + q] * slope } else { 0.0 };
             g.b1[q] += ga[p_][q];
         }
     }

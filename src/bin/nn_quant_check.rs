@@ -29,7 +29,7 @@ fn main() {
             for j in 0..L2 {
                 let mut z = net.b2[j];
                 for i in 0..H {
-                    z += net.w2[j * 2 * H + i] * acc.v[stm][i].clamp(0.0, 1.0) + net.w2[j * 2 * H + H + i] * acc.v[stm ^ 1][i].clamp(0.0, 1.0);
+                    z += net.w2[j * 2 * H + i] * act1(acc.v[stm][i]) + net.w2[j * 2 * H + H + i] * act1(acc.v[stm ^ 1][i]);
                 }
                 zmax = zmax.max(z.abs());
             }
