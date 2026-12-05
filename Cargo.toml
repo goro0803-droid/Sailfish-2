@@ -36,7 +36,7 @@ panic = "abort"
 # 11/20 から、実験NH の net_nh（手作りの評価を使わないネット、nets/nh.nn）も既定（ユーザーの判断 11/20）。読みは変わる。
 # NS の上で、直接対局の SPRT（1スレッド・10秒＋0.2秒）2,240局で 53.0%（H1）、AobaNNUE 相手・1手1秒 各800局で +4.0ポイント、
 # 4スレッド・60秒＋2秒の SPRT 400局で 51.6%（上限、基準は通過）（baseline/ns_search_20261117/PLAN.md の N6・N8）。
-default = ["perpetual_check", "nyugyoku", "book", "time_unstable", "s_check", "s_prune2", "v_prelmp", "h_keep", "v_bb", "v_bbsee", "v_bbgen", "v_ttpf", "v_rep2", "v_kinginc", "v_fcache", "f_lmr4", "ns", "net_nh", "t_partial", "ns_nomate1", "v_legalfast", "v_bbchk", "v_chkfast", "v_pickvec", "screlu"]
+default = ["perpetual_check", "nyugyoku", "book", "time_unstable", "s_check", "s_prune2", "v_prelmp", "h_keep", "v_bb", "v_bbsee", "v_bbgen", "v_ttpf", "v_rep2", "v_kinginc", "v_fcache", "f_lmr4", "ns", "net_nh", "t_partial", "ns_nomate1", "v_legalfast", "v_bbchk", "v_chkfast", "v_pickvec", "screlu", "book_val"]
 # 玉からの相対位置の範囲（既定は ±3）。学習したネットワークとエンジンで同じ範囲にそろえる必要がある。
 kr2 = []
 kr4 = []
@@ -55,6 +55,8 @@ ponder_bonus = []
 prune_diag = []
 # 定跡（実験BK）：book/default.db を埋め込み、UseBook（既定 true）を名乗る
 book = []
+# 実験 BV（12/5、Carbon 5-2）：定跡の手のうち、評価がいちばん高い手より 30 以上低い手は選ばない（残りから回数に比例して選ぶ）。12/6 既定にした（自分同士 300局 54.5%）。baseline/bookval_20261205/PLAN.md
+book_val = ["book"]
 # 連続王手の千日手を、王手をかけ続けた側の負けとして読む（既定では繰り返しはすべて引き分け）
 perpetual_check = []
 # 入玉宣言（CSA ルール、27点法）：条件を満たせば bestmove win を返し、探索でも宣言できる局面を勝ちと読む

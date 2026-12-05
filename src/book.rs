@@ -5,6 +5,9 @@ use crate::position::Position;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+/// 実験 BV：最善の手からこれ以上低い手は選ばない（評価の欄の値、指す側から見た値）
+const BOOK_MARGIN: i32 = 30;
+
 pub struct BookMove {
     pub mv: String,
     pub ponder: Option<String>,
@@ -57,7 +60,13 @@ impl Book {
     pub fn pick(&self, pos: &Position, rnd: u64) -> Option<&BookMove> {
         let list = self.map.get(&pos.key)?;
         let mut p = pos.clone();
-        let ok: Vec<&BookMove> = list.iter().filter(|b| p.parse_usi_move(&b.mv).is_some()).collect();
+        let mut ok: Vec<&BookMove> = list.iter().filter(|b| p.parse_usi_move(&b.mv).is_some()).collect();
+        // 実験 BV（12/5、Carbon 5-2）：評価がいちばん高い手より BOOK_MARGIN 以上低い手は選ばない
+        if cfg!(feature = "book_val") {
+            if let Some(best) = ok.iter().map(|b| b.value).max() {
+                ok.retain(|b| b.value >= best - BOOK_MARGIN);
+            }
+        }
         let total: u64 = ok.iter().map(|b| b.count as u64).sum();
         if total == 0 {
             return None;
