@@ -1327,6 +1327,7 @@ fn set_global(net: Network) {
 /// 11/28 から nets/nh.nn は実験 T2 の KP3（同じ型を、tanuki 2024 を約3.3倍に増やしたデータで学び直したもの。baseline/tanuki2_20261125/PLAN.md）。
 /// 12/1 から nets/nh.nn は実験 LM の LD（KP3 と同じデータ・設定で、正解の λ を 1.0 から 0.5 へ下げながら学び直したもの。baseline/lm_20261130/PLAN.md）。
 /// 12/3 から nets/nh.nn は実験 SC のネット（LD と同じデータ・設定で、第1層の活性化を SCReLU にして学び直したもの。機能 screlu が要る。baseline/sck4_20261202/PLAN.md）。
+/// 12/7 から nets/nh.nn は実験 T3 の KS4（SC と同じ型・設定で、tanuki 2024 を544本（約2倍、26.5億局面）に増やし、2エポックで学び直したもの。baseline/tanuki3_20261206/PLAN.md）。
 /// net_l64h・net_l64m は段階6の実験（第2層を 64 に。土台はそれぞれ手作りの評価・駒の損得だけ）のネットを埋め込む。
 #[cfg(not(any(feature = "net_b4", feature = "net_b5", feature = "net_nh", feature = "net_l64h", feature = "net_l64m", feature = "net_ls4")))]
 static DEFAULT_NET: &[u8] = include_bytes!("../nets/default.nn");
