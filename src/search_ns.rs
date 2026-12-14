@@ -442,7 +442,8 @@ impl Searcher {
             // ヌルムーブ
             let prev_null = ply >= 1 && self.ss_pm[ply - 1] == (0, 0);
             if off & NS_NULL == 0 && !prev_null && ply >= self.ns.nmp_min_ply && eval >= beta
-                && raw >= beta - 10 * depth + 150 && beta.abs() < MATE_BOUND
+                && raw >= beta - 10 * depth + if cfg!(feature = "ns_nm_try") { 60 } else { 150 }
+                && beta.abs() < MATE_BOUND
             {
                 let r = 3 + depth / 3 + ((eval - beta) / 120).clamp(0, 3);
                 self.set_pending_null(ply);
