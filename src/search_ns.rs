@@ -553,7 +553,7 @@ impl Searcher {
                 if !quiet || gives_check {
                     if !gives_check && off & NS_CAPFUT == 0 && lmr_depth < 7 {
                         let ch = if is_cap { self.ns.cap[pidx * 16 + type_of(pos.board[to]) as usize] as i32 } else { 0 };
-                        if raw + nt(4) + nt(5) * lmr_depth + gain(pos, m) + ch / 16 <= alpha {
+                        if raw + if cfg!(feature = "ns_capfut2") { 100 } else { nt(4) } + nt(5) * lmr_depth + gain(pos, m) + ch / 16 <= alpha {
                             continue;
                         }
                     }

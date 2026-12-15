@@ -36,7 +36,7 @@ panic = "abort"
 # 11/20 から、実験NH の net_nh（手作りの評価を使わないネット、nets/nh.nn）も既定（ユーザーの判断 11/20）。読みは変わる。
 # NS の上で、直接対局の SPRT（1スレッド・10秒＋0.2秒）2,240局で 53.0%（H1）、AobaNNUE 相手・1手1秒 各800局で +4.0ポイント、
 # 4スレッド・60秒＋2秒の SPRT 400局で 51.6%（上限、基準は通過）（baseline/ns_search_20261117/PLAN.md の N6・N8）。
-default = ["perpetual_check", "nyugyoku", "book", "time_unstable", "s_check", "s_prune2", "v_prelmp", "h_keep", "v_bb", "v_bbsee", "v_bbgen", "v_ttpf", "v_rep2", "v_kinginc", "v_fcache", "f_lmr4", "ns", "net_nh", "t_partial", "ns_nomate1", "v_legalfast", "v_bbchk", "v_chkfast", "v_pickvec", "screlu", "book_val", "ns_nm_try"]
+default = ["perpetual_check", "nyugyoku", "book", "time_unstable", "s_check", "s_prune2", "v_prelmp", "h_keep", "v_bb", "v_bbsee", "v_bbgen", "v_ttpf", "v_rep2", "v_kinginc", "v_fcache", "f_lmr4", "ns", "net_nh", "t_partial", "ns_nomate1", "v_legalfast", "v_bbchk", "v_chkfast", "v_pickvec", "screlu", "book_val", "ns_nm_try", "ns_capfut2"]
 # 玉からの相対位置の範囲（既定は ±3）。学習したネットワークとエンジンで同じ範囲にそろえる必要がある。
 kr2 = []
 kr4 = []
@@ -59,6 +59,8 @@ book = []
 book_val = ["book"]
 # 実験 NM（12/14）：NS のヌルムーブを試す静的評価の条件を β−10×深さ＋150 から＋60 にゆるめる。12/15 既定にした（AobaNNUE 相手 +4.9ポイント、直接 1スレッド 4,032局 51.1%・4スレッド 400局 50.6%）。baseline/expNM_20261213/PLAN.md
 ns_nm_try = []
+# 実験 SH2-SB（12/15）：NS の指す前の駒取りの futility の基本の幅を 200 から 100 に狭める。12/16 既定にした（AobaNNUE 相手 +1.3ポイント、直接 1スレッド 3,456局 52.1%（H1）・4スレッド 400局 51.5%）。baseline/expSH2_20261215/PLAN.md
+ns_capfut2 = []
 # 連続王手の千日手を、王手をかけ続けた側の負けとして読む（既定では繰り返しはすべて引き分け）
 perpetual_check = []
 # 入玉宣言（CSA ルール、27点法）：条件を満たせば bestmove win を返し、探索でも宣言できる局面を勝ちと読む
