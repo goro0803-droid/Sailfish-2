@@ -15,20 +15,36 @@ pub struct TTEntry {
     pub score: i16,
     pub depth: i8,
     pub flag: u8,
+    /// 実験 TE（cargo の機能 t_eval、Gemini の案6）：その局面の静的評価（無いときは EV_NONE）。機能が無効なら常に 0
+    pub ev: i16,
 }
+
+/// 実験 TE：静的評価が入っていない目印
+pub const EV_NONE: i16 = i16::MIN;
+
+/// 実験 TE：静的評価を置換表の空きの16ビット（ビット16〜31。手は下の15ビットだけを使う）に入れる
+const EV_ON: bool = cfg!(feature = "t_eval");
 
 impl TTEntry {
     #[inline]
     fn pack(self) -> u64 {
-        self.mv as u64 | (self.score as u16 as u64) << 32 | (self.depth as u8 as u64) << 48 | (self.flag as u64) << 56
+        let ev = if EV_ON { (self.ev as u16 as u64) << 16 } else { 0 };
+        self.mv as u64 | ev | (self.score as u16 as u64) << 32 | (self.depth as u8 as u64) << 48 | (self.flag as u64) << 56
     }
 
     #[inline]
     fn unpack(d: u64) -> TTEntry {
         // 診断 tt_stats・段階2 t_bucket では flag の上の6ビットに世代を入れるので、下の2ビットだけを flag とする
         let flag = if GEN_ON { (d >> 56) as u8 & 3 } else { (d >> 56) as u8 };
-        TTEntry { mv: d as u32, score: (d >> 32) as u16 as i16, depth: (d >> 48) as u8 as i8, flag }
+        let (mv, ev) = if EV_ON { (d as u32 & 0xFFFF, (d >> 16) as u16 as i16) } else { (d as u32, 0) };
+        TTEntry { mv, score: (d >> 32) as u16 as i16, depth: (d >> 48) as u8 as i8, flag, ev }
     }
+}
+
+/// 実験 TE：i32 の静的評価を置換表に入れる形にする（i16 に収まらなければ入れない）
+#[inline]
+pub fn ev_to_tt(v: i32) -> i16 {
+    if v > EV_NONE as i32 && v <= i16::MAX as i32 { v as i16 } else { EV_NONE }
 }
 
 /// 診断（cargo の機能 tt_stats）：置換表の読み書きを全スレッドの合計で数える。添字は TS_NAMES の順
@@ -179,6 +195,12 @@ impl TT {
 
     #[inline]
     pub fn store(&self, key: u64, mv: Move, score: i32, depth: i32, flag: u8) {
+        self.store_e(key, mv, score, depth, flag, EV_NONE);
+    }
+
+    /// 実験 TE：静的評価 ev も一緒に入れる（EV_NONE なら、同じ局面の前の値を残す）
+    #[inline]
+    pub fn store_e(&self, key: u64, mv: Move, score: i32, depth: i32, flag: u8, ev: i16) {
         let s = self.slot_for(key);
         let old_data = s.data.load(Ordering::Relaxed);
         let same = s.key_xor.load(Ordering::Relaxed) ^ old_data == key;
@@ -187,7 +209,8 @@ impl TT {
         if !same || flag == BOUND_EXACT || depth >= old.depth as i32 - 2 {
             if same { tsc(3); } else { self.count_replace(old_data, depth, false); }
             let mv = if mv == 0 && same { old.mv } else { mv };
-            let e = TTEntry { mv, score: score as i16, depth: depth.clamp(-1, 127) as i8, flag };
+            let ev = if ev == EV_NONE && same { old.ev } else { ev };
+            let e = TTEntry { mv, score: score as i16, depth: depth.clamp(-1, 127) as i8, flag, ev };
             let data = self.with_gen(e.pack());
             s.data.store(data, Ordering::Relaxed);
             s.key_xor.store(key ^ data, Ordering::Relaxed);
@@ -199,6 +222,12 @@ impl TT {
     /// 静止探索の結果を保存する。同じ局面の通常探索の結果（深さ 1 以上）は上書きしない。
     #[inline]
     pub fn store_qs(&self, key: u64, mv: Move, score: i32, flag: u8) {
+        self.store_qs_e(key, mv, score, flag, EV_NONE);
+    }
+
+    /// 実験 TE：静的評価 ev も一緒に入れる（EV_NONE なら、同じ局面の前の値を残す）
+    #[inline]
+    pub fn store_qs_e(&self, key: u64, mv: Move, score: i32, flag: u8, ev: i16) {
         let s = self.slot_for(key);
         let old_data = s.data.load(Ordering::Relaxed);
         let same = s.key_xor.load(Ordering::Relaxed) ^ old_data == key;
@@ -210,7 +239,8 @@ impl TT {
         }
         if same { tsc(16); } else { self.count_replace(old_data, 0, true); }
         let mv = if mv == 0 && same { old.mv } else { mv };
-        let e = TTEntry { mv, score: score as i16, depth: 0, flag };
+        let ev = if ev == EV_NONE && same { old.ev } else { ev };
+        let e = TTEntry { mv, score: score as i16, depth: 0, flag, ev };
         let data = self.with_gen(e.pack());
         s.data.store(data, Ordering::Relaxed);
         s.key_xor.store(key ^ data, Ordering::Relaxed);

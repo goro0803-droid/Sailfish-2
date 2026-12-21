@@ -11,18 +11,87 @@ pub const CAPTURE_VALUE: [i32; 15] = [
     640, 880, 980, 1080, 1895, 2495,
 ];
 
+/// 手を入れる配列。実験 速さ10 N（cargo の機能 v_nozero）では、作るときにゼロで埋めない
+#[cfg(not(feature = "v_nozero"))]
+type MoveBuf = [Move; MAX_MOVES];
+#[cfg(feature = "v_nozero")]
+pub use nozero::MoveBuf;
+
+/// 実験 速さ10 N：ゼロで埋めない手の配列。書いた所（MoveList の len より前）だけを読む約束で使う
+#[cfg(feature = "v_nozero")]
+mod nozero {
+    use super::{Move, MAX_MOVES};
+    use std::mem::MaybeUninit;
+    use std::ops::{Index, IndexMut, Range, RangeTo};
+
+    pub struct MoveBuf([MaybeUninit<Move>; MAX_MOVES]);
+
+    impl MoveBuf {
+        #[inline(always)]
+        pub fn new() -> Self {
+            MoveBuf([const { MaybeUninit::uninit() }; MAX_MOVES])
+        }
+        #[inline(always)]
+        pub fn put(&mut self, i: usize, m: Move) {
+            self.0[i].write(m);
+        }
+        #[inline(always)]
+        pub fn swap(&mut self, a: usize, b: usize) {
+            self.0.swap(a, b);
+        }
+    }
+    impl Index<usize> for MoveBuf {
+        type Output = Move;
+        #[inline(always)]
+        fn index(&self, i: usize) -> &Move {
+            // SAFETY: 呼ぶ側は、書き終えた添字（len より前）だけを読む
+            unsafe { self.0[i].assume_init_ref() }
+        }
+    }
+    impl IndexMut<usize> for MoveBuf {
+        #[inline(always)]
+        fn index_mut(&mut self, i: usize) -> &mut Move {
+            // SAFETY: 整数を書き込むためだけに使う（読む前に必ず書く）
+            unsafe { &mut *self.0[i].as_mut_ptr() }
+        }
+    }
+    impl Index<Range<usize>> for MoveBuf {
+        type Output = [Move];
+        #[inline(always)]
+        fn index(&self, r: Range<usize>) -> &[Move] {
+            let s = &self.0[r];
+            // SAFETY: MaybeUninit<Move> は Move と同じ並び。呼ぶ側は、書き終えた範囲だけを渡す
+            unsafe { std::slice::from_raw_parts(s.as_ptr() as *const Move, s.len()) }
+        }
+    }
+    impl Index<RangeTo<usize>> for MoveBuf {
+        type Output = [Move];
+        #[inline(always)]
+        fn index(&self, r: RangeTo<usize>) -> &[Move] {
+            &self[0..r.end]
+        }
+    }
+}
+
 pub struct MoveList {
-    pub moves: [Move; MAX_MOVES],
+    pub moves: MoveBuf,
     pub len: usize,
 }
 
 impl MoveList {
     pub fn new() -> Self {
-        MoveList { moves: [0; MAX_MOVES], len: 0 }
+        #[cfg(not(feature = "v_nozero"))]
+        let moves = [0; MAX_MOVES];
+        #[cfg(feature = "v_nozero")]
+        let moves = MoveBuf::new();
+        MoveList { moves, len: 0 }
     }
     #[inline]
     pub fn push(&mut self, m: Move) {
-        self.moves[self.len] = m;
+        #[cfg(not(feature = "v_nozero"))]
+        { self.moves[self.len] = m; }
+        #[cfg(feature = "v_nozero")]
+        self.moves.put(self.len, m);
         self.len += 1;
     }
 }

@@ -8,6 +8,43 @@
 
 use super::*;
 
+/// 手の点数の表。実験 速さ10 N（cargo の機能 v_nozero）では、手の数の分だけゼロで埋める（機能なしでは全部を埋める）
+struct ScoreBuf {
+    #[cfg(not(feature = "v_nozero"))]
+    a: [i32; MAX_MOVES],
+    #[cfg(feature = "v_nozero")]
+    a: [std::mem::MaybeUninit<i32>; MAX_MOVES],
+}
+
+impl ScoreBuf {
+    #[inline(always)]
+    fn new() -> Self {
+        #[cfg(not(feature = "v_nozero"))]
+        return ScoreBuf { a: [0; MAX_MOVES] };
+        #[cfg(feature = "v_nozero")]
+        return ScoreBuf { a: [const { std::mem::MaybeUninit::uninit() }; MAX_MOVES] };
+    }
+
+    /// 前から n 手分の点数の表（機能なしでは全体）
+    #[inline(always)]
+    fn slice(&mut self, n: usize) -> &mut [i32] {
+        #[cfg(not(feature = "v_nozero"))]
+        {
+            let _ = n;
+            &mut self.a
+        }
+        #[cfg(feature = "v_nozero")]
+        {
+            let s = &mut self.a[..n];
+            for x in s.iter_mut() {
+                x.write(0);
+            }
+            // SAFETY: すぐ上で n 個すべてに書いた。MaybeUninit<i32> は i32 と同じ並び
+            unsafe { std::slice::from_raw_parts_mut(s.as_mut_ptr() as *mut i32, n) }
+        }
+    }
+}
+
 /// NsOff のビット：外す部品
 pub(super) const NS_RAZOR: u32 = 1;
 pub(super) const NS_RFP: u32 = 2;
@@ -403,7 +440,10 @@ impl Searcher {
 
         // 静的評価（置換表の値が評価より確かな向きなら、そちらを使う）
         self.ensure_acc(pos, ply);
-        let raw = if in_check { -INF } else { self.eval(pos, ply) };
+        // 実験 TE・速さ10（cargo の機能 t_eval）：置換表に静的評価があれば、評価関数を呼ばずにそれを使う（整数のネットなので同じ値）
+        let tt_ev = tt_entry.map_or(EV_NONE, |e| e.ev);
+        let raw = if in_check { -INF } else if cfg!(feature = "t_eval") && tt_ev != EV_NONE { tt_ev as i32 } else { self.eval(pos, ply) };
+        let raw_tt = if in_check { EV_NONE } else { ev_to_tt(raw) };
         self.static_evals[ply] = raw;
         let mut eval = raw;
         if !in_check && tt_entry.is_some() && tt_score.abs() < MATE_BOUND
@@ -479,10 +519,11 @@ impl Searcher {
             {
                 let mut caps = MoveList::new();
                 prof!(self, 0, pos.gen_moves(&mut caps, true));
-                let mut sc = [0i32; MAX_MOVES];
-                prof!(self, 2, self.ns_score_moves(pos, &caps, &mut sc, tt_move, ply));
+                let mut sc_buf = ScoreBuf::new();
+                let sc = sc_buf.slice(caps.len);
+                prof!(self, 2, self.ns_score_moves(pos, &caps, sc, tt_move, ply));
                 for i in 0..caps.len {
-                    let (m, _) = prof!(self, 13, self.ns_pick(pos, &mut caps, &mut sc, i));
+                    let (m, _) = prof!(self, 13, self.ns_pick(pos, &mut caps, sc, i));
                     if !self.exchange_ge(pos, m, pc_beta - raw) { continue; }
                     let piece = piece_of(pos, m);
                     self.set_pending(pos, m, ply);
@@ -496,7 +537,7 @@ impl Searcher {
                     prof!(self, 4, pos.undo_move());
                     if self.stopped { return 0; }
                     if v >= pc_beta {
-                        self.tt.store(key, m, score_to_tt(v, ply), depth - 3, BOUND_LOWER);
+                        self.tt.store_e(key, m, score_to_tt(v, ply), depth - 3, BOUND_LOWER, raw_tt);
                         return v - (pc_beta - beta);
                     }
                 }
@@ -510,8 +551,9 @@ impl Searcher {
 
         let mut list = MoveList::new();
         prof!(self, 0, pos.gen_moves(&mut list, false));
-        let mut scores = [0i32; MAX_MOVES];
-        prof!(self, 2, self.ns_score_moves(pos, &list, &mut scores, tt_move, ply));
+        let mut score_buf = ScoreBuf::new();
+        let scores = score_buf.slice(list.len);
+        prof!(self, 2, self.ns_score_moves(pos, &list, scores, tt_move, ply));
 
         let orig_alpha = alpha;
         let mut best = -INF;
@@ -529,7 +571,7 @@ impl Searcher {
 
         let mut next = 0;
         while next < list.len {
-            let (m, kind) = prof!(self, 13, self.ns_pick(pos, &mut list, &mut scores, next));
+            let (m, kind) = prof!(self, 13, self.ns_pick(pos, &mut list, scores, next));
             next += 1;
             if m == excluded { continue; }
             if root && self.root_excluded.contains(&m) { continue; }
@@ -756,7 +798,7 @@ impl Searcher {
         };
         let _ = orig_alpha;
         if excluded == MOVE_NONE {
-            prof!(self, 10, self.tt.store(key, best_move, score_to_tt(best, ply), depth, flag));
+            prof!(self, 10, self.tt.store_e(key, best_move, score_to_tt(best, ply), depth, flag, raw_tt));
         }
         best
     }
@@ -783,8 +825,11 @@ impl Searcher {
         let key = pos.key;
         let mut tt_move = MOVE_NONE;
         let mut tt_val: Option<(i32, u8)> = None;
+        let mut tt_ev = EV_NONE;
+        let mut raw_tt = EV_NONE;
         if let Some(e) = prof!(self, 9, self.tt.probe(key)) {
             tt_move = e.mv;
+            tt_ev = e.ev;
             let s = score_from_tt(e.score as i32, ply);
             if !pv_node
                 && (e.flag == BOUND_EXACT
@@ -806,7 +851,9 @@ impl Searcher {
             futility_base = -INF;
             prof!(self, 1, pos.gen_moves(&mut list, false));
         } else {
-            let raw = self.eval(pos, ply);
+            // 実験 TE・速さ10：置換表に静的評価があれば、それを使う
+            let raw = if cfg!(feature = "t_eval") && tt_ev != EV_NONE { tt_ev as i32 } else { self.eval(pos, ply) };
+            raw_tt = ev_to_tt(raw);
             let mut stand = raw;
             if let Some((s, f)) = tt_val {
                 if s.abs() < MATE_BOUND
@@ -825,12 +872,13 @@ impl Searcher {
             prof!(self, 1, pos.gen_moves(&mut list, true));
         }
 
-        let mut scores = [0i32; MAX_MOVES];
-        prof!(self, 2, self.ns_score_moves(pos, &list, &mut scores, tt_move, ply));
+        let mut score_buf = ScoreBuf::new();
+        let scores = score_buf.slice(list.len);
+        prof!(self, 2, self.ns_score_moves(pos, &list, scores, tt_move, ply));
         let mut best_move = MOVE_NONE;
         let mut searched = 0;
         for i in 0..list.len {
-            let (m, kind) = prof!(self, 13, self.ns_pick(pos, &mut list, &mut scores, i));
+            let (m, kind) = prof!(self, 13, self.ns_pick(pos, &mut list, scores, i));
             if !in_check {
                 // 駒取りだけを読む（置換表の手が静かな手なら飛ばす）
                 if mv_is_drop(m) || pos.board[mv_to(m)] == 0 { continue; }
@@ -887,7 +935,7 @@ impl Searcher {
         } else {
             BOUND_UPPER
         };
-        prof!(self, 10, self.tt.store_qs(key, best_move, score_to_tt(best, ply), flag));
+        prof!(self, 10, self.tt.store_qs_e(key, best_move, score_to_tt(best, ply), flag, raw_tt));
         best
     }
 }

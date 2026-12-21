@@ -36,7 +36,7 @@ panic = "abort"
 # 11/20 から、実験NH の net_nh（手作りの評価を使わないネット、nets/nh.nn）も既定（ユーザーの判断 11/20）。読みは変わる。
 # NS の上で、直接対局の SPRT（1スレッド・10秒＋0.2秒）2,240局で 53.0%（H1）、AobaNNUE 相手・1手1秒 各800局で +4.0ポイント、
 # 4スレッド・60秒＋2秒の SPRT 400局で 51.6%（上限、基準は通過）（baseline/ns_search_20261117/PLAN.md の N6・N8）。
-default = ["perpetual_check", "nyugyoku", "book", "time_unstable", "s_check", "s_prune2", "v_prelmp", "h_keep", "v_bb", "v_bbsee", "v_bbgen", "v_ttpf", "v_rep2", "v_kinginc", "v_fcache", "f_lmr4", "ns", "net_nh", "t_partial", "ns_nomate1", "v_legalfast", "v_bbchk", "v_chkfast", "v_pickvec", "screlu", "book_val", "ns_nm_try", "ns_capfut2"]
+default = ["perpetual_check", "nyugyoku", "book", "time_unstable", "s_check", "s_prune2", "v_prelmp", "h_keep", "v_bb", "v_bbsee", "v_bbgen", "v_ttpf", "v_rep2", "v_kinginc", "v_fcache", "f_lmr4", "ns", "net_nh", "t_partial", "ns_nomate1", "v_legalfast", "v_bbchk", "v_chkfast", "v_pickvec", "screlu", "book_val", "ns_nm_try", "ns_capfut2", "v_nozero", "v_accops", "v_seefast", "t_eval"]
 # 玉からの相対位置の範囲（既定は ±3）。学習したネットワークとエンジンで同じ範囲にそろえる必要がある。
 kr2 = []
 kr4 = []
@@ -61,6 +61,10 @@ book_val = ["book"]
 ns_nm_try = []
 # 実験 SH2-SB（12/15）：NS の指す前の駒取りの futility の基本の幅を 200 から 100 に狭める。12/16 既定にした（AobaNNUE 相手 +1.3ポイント、直接 1スレッド 3,456局 52.1%（H1）・4スレッド 400局 51.5%）。baseline/expSH2_20261215/PLAN.md
 ns_capfut2 = []
+# 実験 速さ10 N（12/22。読みは変わらない）：手のリストをゼロで埋めずに作り、点数の表は手の数の分だけ埋める。12/22 既定にした（v_nozero・v_accops・v_seefast・t_eval の4つを束ねて 1スレッド 1.057倍・4スレッド 1.049倍、読みは一致）。baseline/speed10_20261222/PLAN.md
+v_nozero = []
+# 実験 TE（11/22）・速さ10（12/22。1スレッドでは読みは同じ）：置換表の空きの16ビットに静的評価を入れ、あれば評価関数を呼ばない。12/22 速さ10 の束ねで既定にした。baseline/speed10_20261222/PLAN.md
+t_eval = []
 # 連続王手の千日手を、王手をかけ続けた側の負けとして読む（既定では繰り返しはすべて引き分け）
 perpetual_check = []
 # 入玉宣言（CSA ルール、27点法）：条件を満たせば bestmove win を返し、探索でも宣言できる局面を勝ちと読む
@@ -79,7 +83,7 @@ t_partial = []
 ns_mate1d1 = []
 # 11/21 既定にした（実験 M1 の MA：NsOff=16384 と同じ読み。直接 1,792局 53.5% で H1、AobaNNUE 相手 +1.0ポイント）：NS の通常の探索で1手詰めを調べない
 ns_nomate1 = []
-# 実験 速さ7（11/20、Gemini の分析から。読みは変わらない。baseline/speed7_20261120/PLAN.md）：v_accops 差分更新で、評価が要るときだけ行の一覧を作りレジスタ8本でまとめて足し引き／v_legalfast 王手でないとき、玉の手と玉の線上の駒の手以外は王手放置の判定を省く。11/21 v_legalfast と v_bbchk を既定にした（合わせて速さ 1.031倍、読みは一致。v_accops は 1.018 で届かず）
+# 実験 速さ7（11/20、Gemini の分析から。読みは変わらない。baseline/speed7_20261120/PLAN.md）：v_accops 差分更新で、評価が要るときだけ行の一覧を作りレジスタ8本でまとめて足し引き／v_legalfast 王手でないとき、玉の手と玉の線上の駒の手以外は王手放置の判定を省く。11/21 v_legalfast と v_bbchk を既定にした（合わせて速さ 1.031倍、読みは一致。v_accops は 1.018 で届かず）。v_accops も 12/22 に速さ10 の束ねで既定にした
 v_accops = []
 v_legalfast = []
 # 実験 速さ8（12/2、Gemini（Carbon）の分析から。読みは変わらない。baseline/speed8_20261202/PLAN.md）：v_chkfast 王手の判定の近道（駒打ちと、玉の線上にない駒の手は動いた駒の利きだけ）／v_pickvec 手を選ぶとき最大の点数とその位置を AVX2 で求める（AVX2 で組み立てたときだけ）。12/2 2つとも既定にした（合わせて速さ 1.104倍、読みは一致）
@@ -147,7 +151,7 @@ v_fcache = []
 h_keep = []
 # 実験 速さ4（11/1）：V13 差分更新で足す・引く行を、1回の読み書きにまとめる（飽和演算の順番は同じなので読みは変わらない）
 v_accfuse = []
-# 実験 速さ4（11/1）：V14 SEE の線を使い回し、閾値と比べるだけの所は上と下の見積もりで決まれば数えない（結果は同じ）
+# 実験 速さ4（11/1）：V14 SEE の線を使い回し、閾値と比べるだけの所は上と下の見積もりで決まれば数えない（結果は同じ）。12/22 速さ10 の束ねで既定にした
 v_seefast = []
 # 実験 速さ4（11/1）：V15 手作りの評価で、駒のある升だけをたどる（足す順番が違うだけで値は同じ）
 v_evalfast = []
