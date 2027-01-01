@@ -834,6 +834,11 @@ fn train_psv(out_path: &str, cfg: &PsvConfig, init_net: Network, resume: bool) {
 }
 
 fn main() {
+    // 実験 KM：この版の学習の道具は、足す入力（駒どうしの利き）の重みを学習しない。黙って抜けたネットができないように止める
+    if PAIR > 0 {
+        eprintln!("この版の nn_train は、機能 pair_a・pair_b の足す入力を学習できません。baseline/pair_20261229 の学習用のコード（nn_train_pair.patch）を使ってください");
+        std::process::exit(2);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut pos_args = vec![];
     let (mut init, mut lr0, mut batch, mut k, mut mirror) = (None, 0.001f32, 16384usize, 600.0f32, true);

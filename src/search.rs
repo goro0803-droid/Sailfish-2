@@ -738,12 +738,12 @@ impl Searcher {
                     return e.1;
                 }
                 let base = prof!(self, 16, evaluate(pos));
-                let v = self.nn.as_ref().unwrap().forward_with_base(&self.accs[ply], pos.side, base);
+                let v = self.nn.as_ref().unwrap().forward_with_base(&self.accs[ply], pos, base);
                 self.ecache[i] = (pos.key, v);
                 return v;
             }
             let base = self.cached_base_eval(pos);
-            return self.nn.as_ref().unwrap().forward_with_base(&self.accs[ply], pos.side, base);
+            return self.nn.as_ref().unwrap().forward_with_base(&self.accs[ply], pos, base);
         }
         // 実験 速さ6（11/14）：V12 の覚え書きを、土台が駒の損得だけのネット（NH など）でも使う（整数のネットは同じ局面なら同じ値）
         if self.ecache_net != 0 && self.feat & F_ECACHE != 0 {

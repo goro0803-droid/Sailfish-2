@@ -457,6 +457,8 @@ fn main() {
             }
             "quit" => {
                 engine.stop();
+                #[cfg(feature = "pair_count")]
+                println!("info string pairhist {}", sailfish2::nn::PAIR_HIST.iter().map(|x| x.load(Ordering::Relaxed).to_string()).collect::<Vec<_>>().join(","));
                 break;
             }
             // ---- デバッグ用コマンド ----
@@ -519,7 +521,7 @@ fn main() {
                     net.refresh(&pos, &mut acc);
                     let t = Instant::now();
                     for _ in 0..n {
-                        sink += (net.forward_raw(std::hint::black_box(&acc), pos.side) * 1000.0) as i64;
+                        sink += (net.forward_raw_pos(std::hint::black_box(&acc), std::hint::black_box(&pos)) * 1000.0) as i64;
                     }
                     println!("ネットワークの出力 {:6.1} ns/回", t.elapsed().as_nanos() as f64 / n as f64);
                     // 指したあとの局面を先に作っておき、差分更新だけを測る

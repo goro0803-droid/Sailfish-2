@@ -15,6 +15,10 @@ fn main() {
     let maxabs = |v: &[f32]| v.iter().fold(0f32, |m, &x| m.max(x.abs()));
     println!("H={} 特徴数={}  max|w1|={:.4} max|b1|={:.4} max|w2|={:.4} max|b2|={:.4} max|w3|={:.4} b3={:.4}",
         H, N_FEATS, maxabs(&net.w1), maxabs(&net.b1), maxabs(&net.w2), maxabs(&net.b2), maxabs(&net.w3), net.b3);
+    if PAIR > 0 {
+        let used = net.wp.chunks_exact(PW.max(1)).filter(|r| r.iter().any(|&x| x != 0.0)).count();
+        println!("足す入力（案 {}）：{} 行 × {}、0 でない行 {}、max|wp|={:.4}", PAIR, PAIR_ROWS, PW, used, maxabs(&net.wp));
+    }
     let row_sum = (0..L2).map(|j| net.w2[j * 2 * H..(j + 1) * 2 * H].iter().map(|x| x.abs()).sum::<f32>()).fold(0f32, f32::max);
     println!("第2層の1行の Σ|w2| の最大 {:.3}", row_sum);
     let bytes = fs::read(&args[1]).expect("局面を読めません");
@@ -24,6 +28,7 @@ fn main() {
     for rec in bytes.chunks_exact(RECORD_BYTES).take(n) {
         let pos = decode(rec).unwrap().pos;
         net.refresh(&pos, &mut acc);
+        net.add_pairs(&mut acc, &pos); // 実験 KM：足す入力があれば足したあとの範囲を見る
         for p in 0..2 { for &v in acc.v[p].iter() { lo = lo.min(v); hi = hi.max(v); } }
         for stm in 0..2 {
             for j in 0..L2 {
@@ -89,7 +94,7 @@ fn main() {
                 let (mut a, mut b) = (Acc::default(), Acc::default());
                 net.refresh(pos, &mut a);
                 qnet.refresh(pos, &mut b);
-                (net.forward_raw(&a, pos.side) - qnet.forward_raw(&b, pos.side)).abs() * OUT_SCALE
+                (net.forward_raw_pos(&a, pos) - qnet.forward_raw_pos(&b, pos)).abs() * OUT_SCALE
             }).collect();
             d.sort_by(|a, b| a.partial_cmp(b).unwrap());
             let mean = d.iter().map(|&x| x as f64).sum::<f64>() / d.len() as f64;
