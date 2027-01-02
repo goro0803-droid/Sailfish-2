@@ -8,7 +8,7 @@
 //!       同じ種類の駒が2枚同じ駒に利いていれば、同じ番号が2回立つ（2回足す）
 //! 駒の種類は、動きが同じ と金・成香・成桂・成銀 を金にまとめて 10 に分ける。番号はだいたい安い順。
 
-use crate::bb::{ray_attack, ALL, BB};
+use crate::bb::{first_on_ray, ray_attack, ALL, BB};
 use crate::position::Position;
 use crate::types::*;
 
@@ -229,6 +229,214 @@ pub fn fill_b<const N: usize>(pos: &Position, out: &mut [[u16; N]; 2]) -> usize 
         }
     }
     n
+}
+
+// ---- 実験 KM2 段0（2027/1/2、cargo の機能 v_pairinc。baseline/pair2_20270102/PLAN.md）：案B の組を、1手で変わった分だけ求める ----
+
+/// near[sq]：1升の動き（桂は跳ぶ）で sq に利きうる升。どちらの手番の、どの駒種も合わせたもの
+/// line[s][t]：升 s から t へまっすぐ進む方向（bb の ray の番号 0〜7。線の上になければ 255）
+struct DiffTables {
+    near: [u128; 81],
+    line: [[u8; 81]; 81],
+}
+static DT: DiffTables = {
+    let mut t = DiffTables { near: [0; 81], line: [[255; 81]; 81] };
+    let mut s = 0;
+    while s < 81 {
+        let mut c = 0;
+        while c < 2 {
+            let mut pt = 1;
+            while pt < 15 {
+                t.near[s] |= BB.rev_step[c][pt][s];
+                pt += 1;
+            }
+            c += 1;
+        }
+        let mut g = 0;
+        while g < 8 {
+            let mut r = BB.ray[g][s];
+            while r != 0 {
+                t.line[s][r.trailing_zeros() as usize] = g as u8;
+                r &= r - 1;
+            }
+            g += 1;
+        }
+        s += 1;
+    }
+    t
+};
+
+/// 1手で消える・増える組の数の上限。消えるのは、動いた駒と取られた駒の利き（8ずつ）・2つの升に利いていた駒（1升につき、隣 8・桂 4・線 8）・
+/// 止められた線（8）で 64 まで。増えるのも同じ数え方で 64 より少ない
+pub const MAX_DIFF: usize = 96;
+
+/// 組の番号の一覧（視点ごと）。中身は書いた分だけが有効
+pub struct IdList {
+    n: usize,
+    f: [[std::mem::MaybeUninit<u16>; MAX_DIFF]; 2],
+}
+
+impl IdList {
+    #[inline(always)]
+    pub fn new() -> Self {
+        IdList { n: 0, f: [[const { std::mem::MaybeUninit::uninit() }; MAX_DIFF]; 2] }
+    }
+    /// 攻め手の駒 p が、升 v の駒 q に利いている組を書く。keep が偽なら数に入れない（分岐を避けるため）
+    #[inline(always)]
+    fn put(&mut self, p: usize, q: usize, v: usize, keep: bool) {
+        let n = self.n;
+        self.f[BLACK][n].write(ATT_BASE[BLACK][p & 31] + VIC_BASE[BLACK][q & 31] + v as u16);
+        self.f[WHITE][n].write(ATT_BASE[WHITE][p & 31] + VIC_BASE[WHITE][q & 31] + (80 - v) as u16);
+        self.n = n + keep as usize;
+    }
+    /// 攻め手の駒 p が利いている、印 t の升の駒（盤の今の駒）との組をすべて書く
+    #[inline(always)]
+    fn put_all(&mut self, p: usize, mut t: u128, board: &[u8; 81]) {
+        while t != 0 {
+            let v = t.trailing_zeros() as usize;
+            t &= t - 1;
+            self.put(p, board[v] as usize, v, true);
+        }
+    }
+    #[inline(always)]
+    pub fn ids(&self, persp: usize) -> &[u16] {
+        // SAFETY: 先頭の n 個は put で書いてある
+        unsafe { std::slice::from_raw_parts(self.f[persp].as_ptr() as *const u16, self.n) }
+    }
+}
+
+impl Default for IdList {
+    fn default() -> Self { Self::new() }
+}
+
+/// 升 s の駒 p（盤の駒の番号）の利き
+#[inline(always)]
+fn attack_set(p: usize, s: usize, occ: u128) -> u128 {
+    let (c, pt) = ((p >> 4) & 1, (p & 15) as u8);
+    let a = BB.step_att[c][pt as usize][s];
+    match pt {
+        LANCE => a | ray_attack(occ, lance_dir(c), s),
+        BISHOP | HORSE => a | bishop_rays(occ, s),
+        ROOK | DRAGON => a | rook_rays(occ, s),
+        _ => a,
+    }
+}
+
+/// 升 s に向かって走りうる飛・角・香・竜・馬（間に駒があるかは見ない）
+#[inline(always)]
+fn sliders_toward(pos: &Position, s: usize) -> u128 {
+    let (b, w) = (&pos.bb[BLACK], &pos.bb[WHITE]);
+    let rk = b[ROOK as usize] | b[DRAGON as usize] | w[ROOK as usize] | w[DRAGON as usize];
+    let bi = b[BISHOP as usize] | b[HORSE as usize] | w[BISHOP as usize] | w[HORSE as usize];
+    (rk & BB.rook_reach[s])
+        | (bi & BB.bishop_reach[s])
+        | (b[LANCE as usize] & BB.ray[lance_dir(WHITE)][s])
+        | (w[LANCE as usize] & BB.ray[lance_dir(BLACK)][s])
+}
+
+/// 手 m（取った駒は cap、なければ 0）を指したあとの局面 pos から、案B の組のうち、この手で消えたものを minus に、増えたものを plus に書く。
+/// 変わるのは次の組だけ：
+///   動いた駒・取られた駒が攻め手の組、動く前と後の升の駒が受け手の組、その2つの升で線が開いた（止まった）飛角香の、先の駒との組
+#[inline]
+pub fn diff_b(pos: &Position, m: Move, cap: u8, minus: &mut IdList, plus: &mut IdList) {
+    let board = &pos.board;
+    let dst = mv_to(m);
+    let db = 1u128 << dst;
+    let occ1 = pos.occ;
+    let kings1 = pos.bb[BLACK][KING as usize] | pos.bb[WHITE][KING as usize];
+    let new = board[dst] as usize;
+    let king_move = type_of(new as u8) == KING;
+    let drop = mv_is_drop(m);
+    let cap = cap as usize;
+
+    // 置いた駒の利き（指したあと）
+    plus.put_all(new, attack_set(new, dst, occ1) & occ1 & !kings1, board);
+
+    // 指す前に駒のあった升
+    let (sb, src) = if drop { (0, 81) } else { (1u128 << mv_from(m), mv_from(m)) };
+    let occ0 = (occ1 | sb) & !(if cap == 0 { db } else { 0 });
+
+    if !drop {
+        let old = if mv_is_promo(m) { new - PROMOTE as usize } else { new };
+        // 指す前の玉の升（受け手にしない）
+        let kings0 = if king_move { (kings1 & !db) | sb } else { kings1 };
+        // 動いた駒の、動く前の利き。取られた駒だけは今の盤にいないので別に書く
+        let a = attack_set(old, src, occ0) & occ0 & !kings0;
+        if a & db != 0 {
+            minus.put(old, cap, dst, true);
+        }
+        minus.put_all(old, a & !db, board);
+        // 取られた駒の利き。動いた駒だけは元の升にいないので別に書く
+        if cap != 0 {
+            let a = attack_set(cap, dst, occ0) & occ0 & !kings0;
+            if a & sb != 0 {
+                minus.put(cap, old, src, true);
+            }
+            minus.put_all(cap, a & !sb, board);
+        }
+        // 元の升に利いていた、ほかの駒（1升の動き）
+        if !king_move {
+            let mut t = occ1 & !db & DT.near[src];
+            while t != 0 {
+                let s = t.trailing_zeros() as usize;
+                t &= t - 1;
+                let p = board[s] as usize;
+                minus.put(p, old, src, (BB.step_att[(p >> 4) & 1][p & 15][s] >> src) & 1 != 0);
+            }
+        }
+        // 元の升に届いていた走り駒と、元の升が空いて開いた線
+        let mut t = sliders_toward(pos, src) & !db;
+        while t != 0 {
+            let s = t.trailing_zeros() as usize;
+            t &= t - 1;
+            let g = DT.line[s][src] as usize;
+            let between = BB.ray[g][s] & !BB.ray[g][src] & !sb;
+            if between & occ0 != 0 {
+                continue;
+            }
+            let p = board[s] as usize;
+            minus.put(p, old, src, !king_move);
+            if between & occ1 == 0 {
+                // 置いた駒に当たる分は、下の「行き先の升に利く駒」で数える
+                if let Some(y) = first_on_ray(occ1, g, src) {
+                    plus.put(p, board[y] as usize, y, (kings1 | db) >> y & 1 == 0);
+                }
+            }
+        }
+    }
+
+    // 行き先の升に利く、ほかの駒（1升の動き）。取られた駒への組が消え、置いた駒への組が増える
+    let mut t = occ1 & DT.near[dst];
+    while t != 0 {
+        let s = t.trailing_zeros() as usize;
+        t &= t - 1;
+        let p = board[s] as usize;
+        let hit = (BB.step_att[(p >> 4) & 1][p & 15][s] >> dst) & 1 != 0;
+        minus.put(p, cap, dst, hit & (cap != 0));
+        plus.put(p, new, dst, hit & !king_move);
+    }
+    // 行き先の升に届く走り駒と、行き先の升に駒が来て止まった線
+    let mut t = sliders_toward(pos, dst);
+    while t != 0 {
+        let s = t.trailing_zeros() as usize;
+        t &= t - 1;
+        let g = DT.line[s][dst] as usize;
+        let between = BB.ray[g][s] & !BB.ray[g][dst] & !db;
+        if between & occ1 != 0 {
+            continue;
+        }
+        let p = board[s] as usize;
+        plus.put(p, new, dst, !king_move);
+        if between & occ0 != 0 {
+            continue; // 動いた駒が間にいたので、指す前は届いていない
+        }
+        if cap != 0 {
+            minus.put(p, cap, dst, true);
+        } else if let Some(y) = first_on_ray(occ0, g, dst) {
+            // 動いた駒に当たっていた分は、上の「元の升に届いていた走り駒」で数えた
+            minus.put(p, board[y] as usize, y, (kings1 | sb) >> y & 1 == 0);
+        }
+    }
 }
 
 /// 点検用：盤の配列だけを見て、1升ずつ単純に数える計算。ビットの表も、上の番号の部品も使わない。

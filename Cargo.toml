@@ -39,7 +39,9 @@ panic = "abort"
 # 2027/1/1 から、実験 KM の pair_b（駒どうしの利きの組をネットの入力に足す）も既定（ユーザーの判断 1/1）。読みは変わる。ネット nets/nh.nn は KB2。
 # 直接対局の SPRT（1スレッド・10秒＋0.2秒）576局で 58.6%（H1）、AobaNNUE 相手・1手1秒 各800局で +5.25ポイント、
 # 4スレッド・60秒＋2秒の SPRT 400局で 59.6%（上限、基準は通過）（baseline/pair_20261229/PLAN.md の段2）。nets/nh.nn は pair_b なしでは読めない。
-default = ["perpetual_check", "nyugyoku", "book", "time_unstable", "s_check", "s_prune2", "v_prelmp", "h_keep", "v_bb", "v_bbsee", "v_bbgen", "v_ttpf", "v_rep2", "v_kinginc", "v_fcache", "f_lmr4", "ns", "net_nh", "t_partial", "ns_nomate1", "v_legalfast", "v_bbchk", "v_chkfast", "v_pickvec", "screlu", "book_val", "ns_nm_try", "ns_capfut2", "v_nozero", "v_accops", "v_seefast", "t_eval", "pair_b"]
+# 2027/1/2 から、実験 KM2 段0 の v_pairinc（pair_b の組を1手で変わった分だけ直す）も既定（ユーザーの判断 1/2）。読みは変わらない。
+# 速さは8本同時で 1.042倍・1本で 1.040倍・4スレッドで 1.062倍（baseline/pair2_20270102/PLAN.md の段0）。
+default = ["perpetual_check", "nyugyoku", "book", "time_unstable", "s_check", "s_prune2", "v_prelmp", "h_keep", "v_bb", "v_bbsee", "v_bbgen", "v_ttpf", "v_rep2", "v_kinginc", "v_fcache", "f_lmr4", "ns", "net_nh", "t_partial", "ns_nomate1", "v_legalfast", "v_bbchk", "v_chkfast", "v_pickvec", "screlu", "book_val", "ns_nm_try", "ns_capfut2", "v_nozero", "v_accops", "v_seefast", "t_eval", "pair_b", "v_pairinc"]
 # 玉からの相対位置の範囲（既定は ±3）。学習したネットワークとエンジンで同じ範囲にそろえる必要がある。
 kr2 = []
 kr4 = []
@@ -95,9 +97,11 @@ v_pickvec = []
 # 実験 SC（12/2、Gemini（Carbon）の分析から）：screlu 第1層の活性化を SCReLU（clamp(x,0,1)²）に。学習とエンジンの両方。ネットのファイルに印を付ける。baseline/sck4_20261202/PLAN.md。12/3 既定にした（直接 1,024局 56.0%・AobaNNUE 相手 +1.3ポイント・4スレッドの関門3 も通過）
 screlu = []
 # 実験 KM（12/29、baseline/pair_20261229/PLAN.md）：駒どうしの利きの関係をネットの入力に足す（src/pair.rs）。学習とエンジンの両方で同じものを付ける。ネットのファイルに印を付ける
-# pair_a 当たっている駒（駒・升・いちばん安い攻め駒・守りの有無）／pair_b 利きの組すべて（第1層の先頭64個だけに足す）。2027/1/1 pair_b を既定にした。pair_a を試すときは既定の pair_b を外す
+# pair_a 当たっている駒（駒・升・いちばん安い攻め駒・守りの有無）／pair_b 利きの組すべて（第1層の先頭64個だけに足す）。2027/1/1 pair_b を既定にした。pair_a を試すときは既定の pair_b と v_pairinc を外す
 pair_a = ["v_bb"]
 pair_b = ["v_bb"]
+# 実験 KM2 段0（2027/1/2、baseline/pair2_20270102/PLAN.md）：pair_b の組を、1手で変わった分だけ足し引きする（読みは変えない速さの改良）。1/2 既定にした
+v_pairinc = ["pair_b"]
 # 診断用：探索中に評価した局面の、足す入力の数を数えて quit のときに書く（pair_a か pair_b と一緒に使う）
 pair_count = []
 # 実験B4：20エポックで学習したネット（nets/b4.nn）を埋め込む

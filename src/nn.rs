@@ -47,13 +47,16 @@ pub fn board_count(board: &[u8; 81]) -> u8 {
     board.iter().filter(|&&p| p != 0).count() as u8
 }
 /// 実験 KM（12/29、cargo の機能 pair_a・pair_b。baseline/pair_20261229/PLAN.md）：駒どうしの利きの関係を入力に足す（src/pair.rs）。2027/1/1 から pair_b が既定。
-/// 差分にはせず、評価を呼ぶたびに最初から求めて、第1層の値の写しの先頭 PW 個に足す。0 足さない／1 案A 当たっている駒（全部に）／2 案B 利きの組すべて（先頭64個に）
+/// 2027/1/2 から、整数のネットでは足す分の合計をアキュムレータに別に持ち、1手で変わった組だけを足し引きする（実験 KM2 段0、機能 v_pairinc。既定）。
+/// v_pairinc なしと、整数にしていないネットでは、評価を呼ぶたびに最初から求めて、第1層の値の写しの先頭 PW 個に足す。0 足さない／1 案A 当たっている駒（全部に）／2 案B 利きの組すべて（先頭64個に）
 pub const PAIR: u32 = if cfg!(feature = "pair_a") { 1 } else if cfg!(feature = "pair_b") { 2 } else { 0 };
 /// 足す入力の重みの、1行の幅と行の数（足さないときは 0）
 pub const PW: usize = if cfg!(feature = "pair_a") { H } else if cfg!(feature = "pair_b") { 64 } else { 0 };
 pub const PAIR_ROWS: usize = if PAIR == 0 { 0 } else { 29_160 };
 #[cfg(all(feature = "pair_a", feature = "pair_b"))]
 compile_error!("pair_a と pair_b は同時に使えない");
+#[cfg(all(feature = "v_pairinc", any(feature = "v_accpf", not(feature = "pair_b"))))]
+compile_error!("v_pairinc は pair_b と一緒に使い、v_accpf とは使えない");
 #[cfg(feature = "pair_a")]
 pub const PAIR_MAX: usize = pair::MAX_A;
 #[cfg(feature = "pair_b")]
@@ -373,6 +376,10 @@ pub struct Acc {
     pub v: [[f32; H]; 2],
     /// 整数化したネット（Network::q）を使うときのアキュムレータ（v の S1 倍を int16 にしたもの）。使うのはどちらか一方だけ
     pub q: [[i16; H]; 2],
+    /// 実験 KM2 段0（機能 v_pairinc）：足す入力の行の合計（整数のネットだけ。第1層の値 q には混ぜない）。
+    /// 合計は ±16（16ビットの範囲）を超えることがあるので、32ビットで切らずに持つ
+    #[cfg(feature = "v_pairinc")]
+    pub p: [[i32; PW]; 2],
     /// 先手から見た駒割り
     pub mat: i32,
     /// 盤上の駒の数（実験 LS の組を選ぶ）
@@ -381,7 +388,14 @@ pub struct Acc {
 
 impl Default for Acc {
     fn default() -> Self {
-        Acc { v: [[0.0; H]; 2], q: [[0; H]; 2], mat: 0, npc: 0 }
+        Acc {
+            v: [[0.0; H]; 2],
+            q: [[0; H]; 2],
+            #[cfg(feature = "v_pairinc")]
+            p: [[0; PW]; 2],
+            mat: 0,
+            npc: 0,
+        }
     }
 }
 
@@ -390,6 +404,8 @@ impl Acc {
     #[inline]
     pub fn copy_from(&mut self, o: &Acc, quant: bool) {
         if quant { self.q = o.q; } else { self.v = o.v; }
+        #[cfg(feature = "v_pairinc")]
+        if quant { self.p = o.p; }
         self.mat = o.mat;
         self.npc = o.npc;
     }
@@ -622,11 +638,20 @@ fn push_piece_ops(ops: &mut [[(usize, bool); 12]; 2], n: &mut [usize; 2], plus: 
 }
 
 /// 整数のネットの出力（土台を足す前）。第2層までは整数で計算するので、AVX2 とスカラーの結果は完全に一致する
-fn forward_q_scalar(q: &QNet, v: &[[i16; H]; 2], npc: u8, stm: usize) -> f32 {
+/// pair は実験 KM2 段0 の、足す入力の合計（先頭 PW 個に足してから、最後に1回だけ16ビットの範囲に切る）
+fn forward_q_scalar(q: &QNet, v: &[[i16; H]; 2], npc: u8, stm: usize, pair: Option<&[[i32; PW]; 2]>) -> f32 {
     let mut x = [0i16; 2 * H];
     for i in 0..H {
         x[i] = act1_q(v[stm][i], q.s1);
         x[H + i] = act1_q(v[stm ^ 1][i], q.s1);
+    }
+    if let Some(p) = pair {
+        for persp in 0..2 {
+            for i in 0..PW {
+                let t = (v[stm ^ persp][i] as i32 + p[stm ^ persp][i]).clamp(i16::MIN as i32, i16::MAX as i32);
+                x[persp * H + i] = act1_q(t as i16, q.s1);
+            }
+        }
     }
     let mut out = q.b3;
     let o = bucket_of(npc) * L2;
@@ -644,14 +669,14 @@ fn forward_q_scalar(q: &QNet, v: &[[i16; H]; 2], npc: u8, stm: usize) -> f32 {
 
 /// 整数のネットの出力（AVX2 があれば AVX2 で。値は同じ）
 #[inline]
-fn forward_q(q: &QNet, v: &[[i16; H]; 2], npc: u8, stm: usize) -> f32 {
+fn forward_q(q: &QNet, v: &[[i16; H]; 2], npc: u8, stm: usize, pair: Option<&[[i32; PW]; 2]>) -> f32 {
     #[cfg(target_arch = "x86_64")]
     // 実験 SC：AVX2 の2乗の計算は s1 = 2048 のときだけ正しいので、ほかの倍率ならスカラーで
     if std::is_x86_feature_detected!("avx2") && (!cfg!(feature = "screlu") || q.s1 == 2048) {
         // SAFETY: AVX2 の有無を実行時に確かめた。
-        return unsafe { forward_q_avx2(q, v, npc, stm) };
+        return unsafe { forward_q_avx2(q, v, npc, stm, pair) };
     }
-    forward_q_scalar(q, v, npc, stm)
+    forward_q_scalar(q, v, npc, stm, pair)
 }
 
 /// 診断用（機能 pair_count）：足す入力の数ごとの、評価した回数
@@ -710,9 +735,68 @@ unsafe fn q_add_pairs_avx2(q: &QNet, src: &[i16; H], dst: &mut [i16; H], rows: &
     dst[PW..].copy_from_slice(&src[PW..]);
 }
 
+/// 実験 KM2 段0：親の合計 src から、minus の行を引き plus の行を足して dst に書く（切らない。32ビット）
+#[cfg(feature = "v_pairinc")]
+#[inline]
+fn q_pair_sum(q: &QNet, src: &[i32; PW], dst: &mut [i32; PW], minus: &[u16], plus: &[u16]) {
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 の有無を実行時に確かめた。PW は 64 の倍数、番号は PAIR_ROWS 未満。
+        unsafe { q_pair_sum_avx2(q, src, dst, minus, plus) };
+        return;
+    }
+    q_pair_sum_scalar(q, src, dst, minus, plus);
+}
+
+#[cfg(feature = "v_pairinc")]
+fn q_pair_sum_scalar(q: &QNet, src: &[i32; PW], dst: &mut [i32; PW], minus: &[u16], plus: &[u16]) {
+    *dst = *src;
+    for (list, sign) in [(minus, -1), (plus, 1)] {
+        for &f in list {
+            let row = &q.wp[f as usize * PW..(f as usize + 1) * PW];
+            for i in 0..PW {
+                dst[i] += sign * row[i] as i32;
+            }
+        }
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", feature = "v_pairinc"))]
+#[target_feature(enable = "avx2")]
+unsafe fn q_pair_sum_avx2(q: &QNet, src: &[i32; PW], dst: &mut [i32; PW], minus: &[u16], plus: &[u16]) {
+    use std::arch::x86_64::*;
+    // レジスタ8本（64個）ずつ載せて、全部の行を足し引きしてから書く
+    let w = q.wp.as_ptr();
+    let mut i = 0;
+    while i < PW {
+        let mut r = [_mm256_setzero_si256(); 8];
+        for k in 0..8 {
+            r[k] = _mm256_loadu_si256(src.as_ptr().add(i + 8 * k) as *const __m256i);
+        }
+        for &f in minus {
+            debug_assert!((f as usize) < PAIR_ROWS);
+            let row = w.add(f as usize * PW + i);
+            for k in 0..8 {
+                r[k] = _mm256_sub_epi32(r[k], _mm256_cvtepi16_epi32(_mm_loadu_si128(row.add(8 * k) as *const __m128i)));
+            }
+        }
+        for &f in plus {
+            debug_assert!((f as usize) < PAIR_ROWS);
+            let row = w.add(f as usize * PW + i);
+            for k in 0..8 {
+                r[k] = _mm256_add_epi32(r[k], _mm256_cvtepi16_epi32(_mm_loadu_si128(row.add(8 * k) as *const __m128i)));
+            }
+        }
+        for k in 0..8 {
+            _mm256_storeu_si256(dst.as_mut_ptr().add(i + 8 * k) as *mut __m256i, r[k]);
+        }
+        i += 64;
+    }
+}
+
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn forward_q_avx2(q: &QNet, v: &[[i16; H]; 2], npc: u8, stm: usize) -> f32 {
+unsafe fn forward_q_avx2(q: &QNet, v: &[[i16; H]; 2], npc: u8, stm: usize, pair: Option<&[[i32; PW]; 2]>) -> f32 {
     use std::arch::x86_64::*;
     let mut x = [0i16; 2 * H];
     let zero = _mm256_setzero_si256();
@@ -720,7 +804,15 @@ unsafe fn forward_q_avx2(q: &QNet, v: &[[i16; H]; 2], npc: u8, stm: usize) -> f3
     for persp in 0..2 {
         let vals = &v[stm ^ persp];
         for i in (0..H).step_by(16) {
-            let v = _mm256_loadu_si256(vals.as_ptr().add(i) as *const __m256i);
+            let mut v = _mm256_loadu_si256(vals.as_ptr().add(i) as *const __m256i);
+            if cfg!(feature = "v_pairinc") && i < PW {
+                if let Some(p) = pair {
+                    let p = p[stm ^ persp].as_ptr().add(i);
+                    let lo = _mm256_add_epi32(_mm256_cvtepi16_epi32(_mm256_castsi256_si128(v)), _mm256_loadu_si256(p as *const __m256i));
+                    let hi = _mm256_add_epi32(_mm256_cvtepi16_epi32(_mm256_extracti128_si256(v, 1)), _mm256_loadu_si256(p.add(8) as *const __m256i));
+                    v = _mm256_permute4x64_epi64(_mm256_packs_epi32(lo, hi), 0xd8);
+                }
+            }
             let c = _mm256_min_epi16(_mm256_max_epi16(v, zero), top);
             // 実験 SC：⌊c²/2048⌋。c ≤ 2048 なので 16c ≤ 32768 は符号なし16ビットに収まり、上位16ビットの積が ⌊32c²/65536⌋ になる（s1 = 2048 のときだけここに来る）
             let c = if cfg!(feature = "screlu") { _mm256_mulhi_epu16(_mm256_slli_epi16(c, 4), _mm256_slli_epi16(c, 1)) } else { c };
@@ -922,6 +1014,14 @@ impl Network {
     /// 局面から最初のアキュムレータを作る
     pub fn refresh(&self, pos: &Position, acc: &mut Acc) {
         self.refresh_arrays(&pos.board, &pos.hand, pos.king, acc);
+        #[cfg(feature = "v_pairinc")]
+        if let Some(q) = &self.q {
+            let mut f = [[0u16; PAIR_MAX]; 2];
+            let n = pair_feats(pos, &mut f);
+            for persp in 0..2 {
+                q_pair_sum(q, &[0; PW], &mut acc.p[persp], &[], &f[persp][..n]);
+            }
+        }
     }
 
     /// 診断（cargo の機能 prof）：作り直しの回数とクロック数を読み出して 0 に戻す
@@ -974,7 +1074,22 @@ impl Network {
 
     /// 手 m を指したあとの局面 pos と、指す前のアキュムレータ from から、指したあとのアキュムレータ to を作る。
     /// cap は m で取った駒（取らなければ 0）。指したあとの盤からは取った駒がわからないので、別に渡す。
+    #[inline]
     pub fn apply_after(&self, from: &Acc, pos: &Position, m: Move, cap: u8, to: &mut Acc) {
+        self.apply_after_w1(from, pos, m, cap, to);
+        // 実験 KM2 段0：足す入力の合計も、変わった組の分だけ直す
+        #[cfg(feature = "v_pairinc")]
+        if let Some(q) = &self.q {
+            let (mut minus, mut plus) = (pair::IdList::new(), pair::IdList::new());
+            pair::diff_b(pos, m, cap, &mut minus, &mut plus);
+            for persp in 0..2 {
+                q_pair_sum(q, &from.p[persp], &mut to.p[persp], minus.ids(persp), plus.ids(persp));
+            }
+        }
+    }
+
+    /// `apply_after` のうち、第1層（今までの入力）の分
+    fn apply_after_w1(&self, from: &Acc, pos: &Position, m: Move, cap: u8, to: &mut Acc) {
         let dst = mv_to(m);
         // 玉が動くと、玉からの相対位置の特徴がすべて変わるので、作り直す（玉の移動は少ない）
         if !mv_is_drop(m) && type_of(pos.board[dst]) == KING {
@@ -1263,6 +1378,17 @@ impl Network {
     /// 探索の評価は必ずこちらを通る
     #[inline]
     pub fn forward_raw_pos(&self, acc: &Acc, pos: &Position) -> f32 {
+        // 実験 KM2 段0：合計は acc に入っているので、利きを求め直さない
+        #[cfg(feature = "v_pairinc")]
+        if let Some(q) = &self.q {
+            return forward_q(q, &acc.q, acc.npc, pos.side, Some(&acc.p));
+        }
+        self.forward_raw_pos_full(acc, pos)
+    }
+
+    /// `forward_raw_pos` の、足す入力を最初から求めて1行ずつ足す計算（差分にする前の作り。v_pairinc では点検だけに使う）
+    #[inline]
+    pub fn forward_raw_pos_full(&self, acc: &Acc, pos: &Position) -> f32 {
         #[cfg(any(feature = "pair_a", feature = "pair_b"))]
         {
             if let Some(q) = &self.q {
@@ -1274,7 +1400,7 @@ impl Network {
                 for persp in 0..2 {
                     q_add_pairs(q, &acc.q[persp], &mut v[persp], &f[persp][..n]);
                 }
-                return forward_q(q, &v, acc.npc, pos.side);
+                return forward_q(q, &v, acc.npc, pos.side, None);
             }
             let mut t = acc.clone();
             self.add_pairs(&mut t, pos);
@@ -1286,11 +1412,48 @@ impl Network {
         }
     }
 
+    /// 点検用：足す入力を1行ずつ足すとき（差分にする前の計算）、途中で16ビットの上限に当たるか
+    #[cfg(feature = "v_pairinc")]
+    pub fn pair_saturates(&self, acc: &Acc, pos: &Position) -> bool {
+        let Some(q) = &self.q else { return false };
+        let mut f = [[0u16; PAIR_MAX]; 2];
+        let n = pair_feats(pos, &mut f);
+        (0..2).any(|persp| {
+            let mut t: Vec<i32> = acc.q[persp][..PW].iter().map(|&x| x as i32).collect();
+            f[persp][..n].iter().any(|&r| {
+                let row = &q.wp[r as usize * PW..(r as usize + 1) * PW];
+                let mut hit = false;
+                for i in 0..PW {
+                    t[i] += row[i] as i32;
+                    hit |= t[i] != t[i] as i16 as i32;
+                }
+                hit
+            })
+        })
+    }
+
+    /// 点検用：足したあとの第1層の値（先頭 PW 個）を、最後に1回だけ切る計算と、1行足すたびに切る計算の2通りで返す
+    #[cfg(feature = "v_pairinc")]
+    pub fn pair_both(&self, acc: &Acc, pos: &Position) -> Vec<(i32, i32)> {
+        let Some(q) = &self.q else { return Vec::new() };
+        let mut f = [[0u16; PAIR_MAX]; 2];
+        let n = pair_feats(pos, &mut f);
+        let mut out = Vec::new();
+        for persp in 0..2 {
+            let mut v = acc.q[persp];
+            q_add_pairs_scalar(q, &acc.q[persp], &mut v, &f[persp][..n]);
+            for i in 0..PW {
+                out.push(((acc.q[persp][i] as i32 + acc.p[persp][i]).clamp(i16::MIN as i32, i16::MAX as i32), v[i] as i32));
+            }
+        }
+        out
+    }
+
     /// ネットワークの出力（土台を足す前、-1〜1 くらいの値）。acc の値をそのまま使う（実験 KM の足す入力は入らない）
     #[inline]
     pub fn forward_raw(&self, acc: &Acc, stm: usize) -> f32 {
         if let Some(q) = &self.q {
-            return forward_q(q, &acc.q, acc.npc, stm);
+            return forward_q(q, &acc.q, acc.npc, stm, None);
         }
         #[cfg(target_arch = "x86_64")]
         if std::is_x86_feature_detected!("avx") {
@@ -1776,7 +1939,7 @@ mod tests {
                     assert_eq!(next.q, fresh.q, "整数のアキュムレータが合わない");
                     assert_eq!(next.mat, fresh.mat);
                     for stm in 0..2 {
-                        let scalar = forward_q_scalar(q, &next.q, next.npc, stm);
+                        let scalar = forward_q_scalar(q, &next.q, next.npc, stm, None);
                         assert_eq!(net.forward_raw(&next, stm).to_bits(), scalar.to_bits(), "AVX2 とスカラーが合わない");
                     }
                     acc = next;
@@ -1948,7 +2111,7 @@ mod tests {
             for persp in 0..2 {
                 q_add_pairs_scalar(q, &b.q[persp], &mut v[persp], &f[persp][..n]);
             }
-            assert_eq!(forward_q_scalar(q, &v, b.npc, pos.side).to_bits(), r.to_bits(), "AVX2 とスカラーが合わない");
+            assert_eq!(forward_q_scalar(q, &v, b.npc, pos.side, None).to_bits(), r.to_bits(), "AVX2 とスカラーが合わない");
             nq.add_pairs(&mut b, pos);
             assert_eq!(b.q, v);
             assert_eq!(nq.forward_raw(&b, pos.side).to_bits(), r.to_bits());
@@ -1969,6 +2132,69 @@ mod tests {
         let mut bad = bytes.clone();
         bad[7] &= !6;
         assert!(Network::from_bytes(&bad).is_err());
+    }
+
+    /// 実験 KM2 段0：差分で作った合計が、1手ごとに最初から求めたものと完全に一致し、AVX2 とスカラーも一致する。
+    /// 評価は差分にする前の計算と同じ（埋め込みのネット。足す順番の途中で上限に当たる局面だけは違ってよいので、数えて書く）
+    #[cfg(feature = "v_pairinc")]
+    #[test]
+    fn pair_sums_incremental_match_refresh() {
+        let mut embedded = Network::from_bytes(DEFAULT_NET).unwrap();
+        embedded.set_quant(true);
+        let mut random = Network::random(31);
+        let mut s = 20270102u64;
+        let mut rnd = move || { s ^= s << 13; s ^= s >> 7; s ^= s << 17; s };
+        for w in random.wp.iter_mut() { *w = (rnd() % 4096) as f32 / 4096.0 - 0.5; }
+        random.set_quant(true);
+        let (mut n, mut caps, mut promos, mut drops, mut kings, mut nulls, mut differ) = (0, 0, 0, 0, 0, 0, 0);
+        for g in 0..120 {
+            let net = if g % 2 == 0 { &embedded } else { &random };
+            let q = net.q.as_ref().unwrap();
+            let mut pos = Position::startpos();
+            let (mut acc, mut next, mut fresh) = (Acc::default(), Acc::default(), Acc::default());
+            net.refresh(&pos, &mut acc);
+            for _ in 0..240 {
+                let moves = pos.legal_moves();
+                if moves.is_empty() { break; }
+                // 3回に1回は、あれば取る手を選ぶ
+                let takes: Vec<Move> = moves.iter().copied().filter(|&m| !mv_is_drop(m) && pos.board[mv_to(m)] != 0).collect();
+                let list = if rnd() % 3 == 0 && !takes.is_empty() { &takes } else { &moves };
+                let m = list[(rnd() % list.len() as u64) as usize];
+                let cap = if mv_is_drop(m) { 0 } else { pos.board[mv_to(m)] };
+                pos.do_move(m);
+                net.apply_after(&acc, &pos, m, cap, &mut next);
+                net.refresh(&pos, &mut fresh);
+                assert_eq!(next.p, fresh.p, "差分の合計が合わない：{} 手 {}", pos.display(), m);
+                let (mut minus, mut plus) = (pair::IdList::new(), pair::IdList::new());
+                pair::diff_b(&pos, m, cap, &mut minus, &mut plus);
+                for persp in 0..2 {
+                    let mut t = [0i32; PW];
+                    q_pair_sum_scalar(q, &acc.p[persp], &mut t, minus.ids(persp), plus.ids(persp));
+                    assert_eq!(t, next.p[persp], "AVX2 とスカラーが合わない");
+                }
+                let v = net.forward_raw_pos(&next, &pos);
+                assert_eq!(v.to_bits(), forward_q_scalar(q, &next.q, next.npc, pos.side, Some(&next.p)).to_bits());
+                if v.to_bits() != net.forward_raw_pos_full(&next, &pos).to_bits() { differ += 1; }
+                n += 1;
+                caps += (cap != 0) as usize;
+                drops += mv_is_drop(m) as usize;
+                promos += (!mv_is_drop(m) && mv_is_promo(m)) as usize;
+                kings += (!mv_is_drop(m) && type_of(pos.board[mv_to(m)]) == KING) as usize;
+                std::mem::swap(&mut acc, &mut next);
+                // ときどきパスをはさむ（駒は動かないので、そのまま写す）
+                if rnd() % 8 == 0 && !pos.in_check() {
+                    pos.do_null();
+                    next.copy_from(&acc, true);
+                    net.refresh(&pos, &mut fresh);
+                    assert_eq!(next.p, fresh.p);
+                    std::mem::swap(&mut acc, &mut next);
+                    nulls += 1;
+                }
+            }
+        }
+        println!("局面 {n}、取る手 {caps}、成り {promos}、打つ手 {drops}、玉の手 {kings}、パス {nulls}、差分にする前と評価が違う局面 {differ}");
+        assert!(n > 10_000 && caps > 1000 && promos > 300 && drops > 1000 && kings > 300 && nulls > 300);
+        assert!(differ * 1000 < n, "評価の違う局面が多い: {differ} / {n}");
     }
 
     #[test]
